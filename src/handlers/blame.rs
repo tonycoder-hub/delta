@@ -204,7 +204,7 @@ lazy_static! {
         r"(?x)
 ^
 (
-    \^?[0-9a-f]{4,40} # commit hash (^ is 'boundary commit' marker)
+    \^?\*?\??[0-9a-f]{4,40} # commit hash (^ boundary, * unblamable, ? ignored)
 )
 (?: [^(]+)?        # optional file name (unused; present if file has been renamed; TODO: inefficient?)
 [\ ]
@@ -399,6 +399,70 @@ mod tests {
             let caps = BLAME_LINE_REGEX.captures(line);
             assert!(caps.is_some());
             assert!(parse_git_blame_line(line, "%Y-%m-%d %H:%M:%S %z").is_some());
+        }
+    }
+
+    // `blame.markIgnoredLines` prints '?' and `blame.markUnblamableLines` prints '*'
+    // in front of the hash. A boundary commit also has '^'. Each mark replaces one
+    // column of the abbreviated hash, so `^?ff4fd9` is the same width as `^ff4fd92`.
+    // https://github.com/dandavison/delta/issues/1171
+    #[test]
+    fn test_blame_line_with_ignored_or_unblamable_marker() {
+        let cases = [
+            (
+                "^?ff4fd9 (Simon Engmann 2022-08-23 08:24:42 +0200 1) struct Foo(u32);",
+                "^?ff4fd9",
+                1,
+                " struct Foo(u32);",
+            ),
+            (
+                "?eb77dfb (Simon Engmann 2026-12-01 21:58:44 +0000 2) B",
+                "?eb77dfb",
+                2,
+                " B",
+            ),
+            (
+                "^?801a27 f.rs (Simon Engmann 2026-12-01 21:58:01 +0000 1) struct FOO(u32);",
+                "^?801a27",
+                1,
+                " struct FOO(u32);",
+            ),
+            (
+                "*ff4fd92 (Simon Engmann 2022-08-23 08:24:42 +0200 1) struct Foo(u32);",
+                "*ff4fd92",
+                1,
+                " struct Foo(u32);",
+            ),
+        ];
+        for (line, commit, line_number, code) in cases {
+            let blame = parse_git_blame_line(line, "%Y-%m-%d %H:%M:%S %z");
+            assert!(
+                blame.is_some(),
+                "git blame line with a mark prefix was not parsed:\n{}",
+                line
+            );
+            let blame = blame.unwrap();
+            assert_eq!(blame.commit, commit);
+            assert_eq!(blame.author, "Simon Engmann");
+            assert_eq!(blame.line_number, line_number);
+            assert_eq!(blame.code, code);
+
+            let output = integration_test_utils::DeltaTest::with_args(&[
+                "--blame-timestamp-output-format",
+                "%Y-%m-%d",
+                "--blame-code-style",
+                "syntax",
+            ])
+            .with_input(line)
+            .output;
+            assert!(
+                output.contains(commit)
+                    && output.contains('│')
+                    && output.contains(code.trim_start())
+                    && !output.contains("(Simon Engmann"),
+                "marked blame line was not formatted:\n{}",
+                output
+            );
         }
     }
 
